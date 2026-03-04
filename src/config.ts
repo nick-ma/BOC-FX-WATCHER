@@ -179,3 +179,9 @@ export const ALERT_RULE_FIXED_BAND_ENABLED = (() => {
 export const API_ENABLED = parseBoolean(process.env.API_ENABLED, true);
 export const API_HOST = process.env.API_HOST || "0.0.0.0";
 export const API_PORT = Math.floor(parseNumber(process.env.API_PORT, 8787, "API_PORT"));
+
+export const BKND_ENABLED = parseBoolean(process.env.BKND_ENABLED, false);
+export const BKND_HOST = process.env.BKND_HOST || "127.0.0.1";
+export const BKND_PORT = Math.floor(parseNumber(process.env.BKND_PORT, 1337, "BKND_PORT"));
+export const BKND_MODE = (process.env.BKND_MODE || "code").toLowerCase();
+export const BKND_DB_URL = process.env.BKND_DB_URL || `file:${SQLITE_PATH}`;

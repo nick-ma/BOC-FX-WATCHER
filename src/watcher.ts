@@ -3,6 +3,11 @@ import {
   API_ENABLED,
   API_HOST,
   API_PORT,
+  BKND_DB_URL,
+  BKND_ENABLED,
+  BKND_HOST,
+  BKND_MODE,
+  BKND_PORT,
   ALERT_CURRENCIES,
   ALERT_THRESHOLD,
   BOC_URL,
@@ -20,6 +25,7 @@ import {
   TIMEZONE,
 } from "./config";
 import { startApiServer } from "./api";
+import { startBkndSidecar } from "./bknd-sidecar";
 import { initDb } from "./db";
 import { debugLog } from "./logging";
 import { logEmailConfigWarnings } from "./notifications";
@@ -31,6 +37,7 @@ export function startWatcher(): { stop: () => void } {
   const db = new Database(SQLITE_PATH);
   initDb(db);
   const api = startApiServer(db);
+  const bknd = startBkndSidecar();
   logEmailConfigWarnings();
 
   debugLog("Watcher config", {
@@ -51,6 +58,11 @@ export function startWatcher(): { stop: () => void } {
     API_ENABLED,
     API_HOST,
     API_PORT,
+    BKND_ENABLED,
+    BKND_HOST,
+    BKND_PORT,
+    BKND_MODE,
+    BKND_DB_URL,
     DEBUG,
   });
 
@@ -87,6 +99,7 @@ export function startWatcher(): { stop: () => void } {
   const stop = () => {
     clearInterval(timer);
     api.stop();
+    bknd.stop();
     db.close();
   };
 

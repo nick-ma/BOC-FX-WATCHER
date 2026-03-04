@@ -45,6 +45,14 @@ API options:
 - `API_HOST` (default `0.0.0.0`)
 - `API_PORT` (default `8787`)
 
+bknd sidecar options (R-002):
+
+- `BKND_ENABLED` (default `false`; when `true`, watcher starts bknd as sidecar)
+- `BKND_HOST` (default `127.0.0.1`)
+- `BKND_PORT` (default `1337`)
+- `BKND_MODE` (`code` or `db`, default `code`)
+- `BKND_DB_URL` (default points to the same SQLite file as watcher)
+
 Network resilience options:
 
 - `FETCH_TIMEOUT_MS` (default `10000`)
@@ -74,6 +82,52 @@ Exchange service time window (email sending guard):
 ```bash
 npm run dev
 ```
+
+Run bknd sidecar only:
+
+```bash
+npm run bknd:dev
+```
+
+Direct CLI usage (without npm scripts):
+
+```bash
+npx bknd run --server node --config bknd.config.cjs --port 1337 --no-open
+```
+
+`bknd.config.cjs` explicitly loads `.env` via `dotenv`, so env values (e.g. `BKND_DB_URL`, `BKND_MODE`) are available even when starting with plain `npx bknd run`.
+
+If bknd Admin UI opens but shows no entities/data, this usually means the data schema was not applied yet.
+Use the following first-time bootstrap flow:
+
+```bash
+# 1) Ensure BKND_DB_URL points to your sqlite file in .env
+#    e.g. BKND_DB_URL=file:./data/quotes.sqlite
+
+# 2) Sync schema from bknd.config.cjs (code mode)
+npm run bknd:sync
+
+# 3) Start bknd and open admin UI again
+npm run bknd:dev
+```
+
+Notes:
+
+- In `BKND_MODE=code`, schema comes from `bknd.config.cjs` and should be synced with `bknd sync --force`.
+- In `BKND_MODE=db` (UI-only), initial config behavior differs and may depend on database bootstrap state.
+
+Useful bknd CLI helpers:
+
+```bash
+npm run bknd:config
+npm run bknd:types
+npm run bknd:sync
+```
+
+Note:
+
+- `bknd.config.ts` enables SQLite WAL mode (`PRAGMA journal_mode = WAL`) for better coexistence with watcher reads/writes.
+- `bknd` is currently in beta according to official docs; keep version pinned and validate in staging first.
 
 ## Build
 
