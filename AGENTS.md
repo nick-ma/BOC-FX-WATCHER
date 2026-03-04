@@ -109,19 +109,21 @@ Follow existing patterns unless explicitly asked to standardize differently.
 
 ### Data / DB
 
-- SQLite table is `"fx_quotes"`.
-- Persist all BOC row fields: id, currency_name, spot_buy, cash_buy, spot_sell, cash_sell, boc_conversion_price, publish_date, publish_time, fetched_at.
-- Upsert conflict key is `(currency_name, publish_date, publish_time)`.
+- SQLite quote table is `"fx_quotes"`.
+- Persist quote fields: id, currency_name, spot_buy, cash_buy, spot_sell, cash_sell, boc_conversion_price, publish_date, publish_time, fetched_at.
+- Quote upsert conflict key is `(currency_name, publish_date, publish_time)`.
+- Notification table is `"fx_notifications"`.
+- Notification flow: enqueue threshold events into `fx_notifications`, then send email by consuming pending rows and updating send status.
 - `fetched_at` should be recorded in China timezone string format.
 
 ## Environment variable contract
 
 Keys from `.env.example`:
 
-- `BOC_URL`, `POLL_INTERVAL_MS`, `CURRENCIES`, `DEBUG`, `SQLITE_PATH`
+- `BOC_URL`, `POLL_INTERVAL_MS`, `CURRENCIES`, `ALERT_CURRENCIES`, `DEBUG`, `SQLITE_PATH`
 - `ALERT_THRESHOLD`, `TIMEZONE`, `ALERT_EMAIL_ENABLED`
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`
-- `MAIL_FROM`, `MAIL_TO`, `ALERT_COOLDOWN_MINUTES`
+- `MAIL_FROM`, `MAIL_TO` (supports multiple recipients), `ALERT_COOLDOWN_MINUTES`
 
 Guidance:
 

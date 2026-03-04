@@ -26,12 +26,16 @@ const SMTP_SECURE = parseBoolean(process.env.SMTP_SECURE, false);
 const SMTP_USER = process.env.SMTP_USER || "";
 const SMTP_PASS = process.env.SMTP_PASS || "";
 const MAIL_FROM = process.env.MAIL_FROM || "";
-const MAIL_TO = process.env.MAIL_TO || "";
+const MAIL_TO_RECIPIENTS = parseRecipients(process.env.MAIL_TO);
 const ALERT_COOLDOWN_MINUTES = Number(process.env.ALERT_COOLDOWN_MINUTES || "30");
 const DEBUG = parseBoolean(process.env.DEBUG, false);
 const LEGACY_CURRENCY_NAME = process.env.CURRENCY_NAME;
 const CURRENCIES = parseCurrencies(process.env.CURRENCIES, LEGACY_CURRENCY_NAME || "英镑");
-const TABLE_NAME = "fx_quotes";
+const ALERT_CURRENCIES = parseAlertCurrencies(process.env.ALERT_CURRENCIES, CURRENCIES);
+
+const QUOTE_TABLE_NAME = "fx_quotes";
+const NOTIFICATION_TABLE_NAME = "fx_notifications";
+
 const HTTP_AGENT = new Agent({
   connectTimeout: FETCH_CONNECT_TIMEOUT_MS,
   autoSelectFamily: true,
@@ -52,15 +56,38 @@ type OpenRow = {
   spot_sell: number;
 };
 
-type AlertContext = {
+type NotificationPayload = {
+  dedupeKey: string;
+  currencyName: string;
+  publishDate: string;
+  publishTime: string;
   diff: number;
   threshold: number;
-  quote: Quote;
+  spotSell: number;
   openSpotSell: number;
+  subject: string;
+  bodyText: string;
+};
+
+type NotificationRow = {
+  id: number;
+  dedupe_key: string;
+  currency_name: string;
+  publish_date: string;
+  publish_time: string;
+  diff: number;
+  threshold: number;
+  spot_sell: number;
+  open_spot_sell: number;
+  subject: string;
+  body_text: string;
+  status: "pending" | "sending" | "sent" | "failed";
+  attempts: number;
+  max_attempts: number;
+  next_attempt_at_ms: number;
 };
 
 let mailTransporter: nodemailer.Transporter | null = null;
-const lastAlertSentAtByCurrency = new Map<string, number>();
 
 function parseBoolean(value: string | undefined, defaultValue: boolean): boolean {
   if (value === undefined) {
@@ -71,12 +98,40 @@ function parseBoolean(value: string | undefined, defaultValue: boolean): boolean
   return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 }
 
+function normalizeCurrencyName(value: string): string {
+  return value.replace(/\s+/g, "").trim();
+}
+
 function parseCurrencies(value: string | undefined, fallback: string): string[] {
   const source = value && value.trim() ? value : fallback;
   return source
     .split(/[，,]/)
     .map((item) => normalizeCurrencyName(item))
     .filter((item, index, arr) => item.length > 0 && arr.indexOf(item) === index);
+}
+
+function parseRecipients(value: string | undefined): string[] {
+  if (!value || !value.trim()) {
+    return [];
+  }
+
+  return value
+    .split(/[，,;]/)
+    .map((item) => item.trim())
+    .filter((item, index, arr) => item.length > 0 && arr.indexOf(item) === index);
+}
+
+function parseAlertCurrencies(value: string | undefined, fallback: string[]): Set<string> {
+  if (!value || !value.trim()) {
+    return new Set(fallback);
+  }
+
+  const parsed = value
+    .split(/[，,]/)
+    .map((item) => normalizeCurrencyName(item))
+    .filter((item, index, arr) => item.length > 0 && arr.indexOf(item) === index);
+
+  return new Set(parsed);
 }
 
 function debugLog(...args: unknown[]): void {
@@ -99,7 +154,7 @@ function canSendEmail(): boolean {
     return false;
   }
 
-  return Boolean(SMTP_HOST && SMTP_PORT > 0 && SMTP_USER && SMTP_PASS && MAIL_FROM && MAIL_TO);
+  return Boolean(SMTP_HOST && SMTP_PORT > 0 && SMTP_USER && SMTP_PASS && MAIL_FROM && MAIL_TO_RECIPIENTS.length > 0);
 }
 
 function getMailer(): nodemailer.Transporter | null {
@@ -124,7 +179,7 @@ function getMailer(): nodemailer.Transporter | null {
   return mailTransporter;
 }
 
-function nowInTimezone(): string {
+function formatInTimezone(date: Date): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: TIMEZONE,
     year: "numeric",
@@ -134,13 +189,17 @@ function nowInTimezone(): string {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
-  }).formatToParts(new Date());
+  }).formatToParts(date);
 
   const get = (type: Intl.DateTimeFormatPartTypes): string => {
     return parts.find((part) => part.type === type)?.value || "00";
   };
 
   return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+}
+
+function nowInTimezone(): string {
+  return formatInTimezone(new Date());
 }
 
 function parseRate(value: string): number | null {
@@ -153,13 +212,56 @@ function parseRate(value: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function parsePublishFields(dateCell: string, timeCell: string): { publishDate: string; publishTime: string } {
-  const normalizedDateCell = dateCell.trim().replace(/[./]/g, "-").replace(/\s+/g, " ");
+function roundTo3(value: number): number {
+  return Math.round((value + Number.EPSILON) * 1000) / 1000;
+}
+
+function formatTo3(value: number): string {
+  return roundTo3(value).toFixed(3).replace(/\.?0+$/, "");
+}
+
+function normalizeDate(value: string): string | null {
+  const cleaned = value.trim().replace(/[./]/g, "-");
+  const match = cleaned.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!match) {
+    return null;
+  }
+
+  const year = match[1];
+  const month = match[2].padStart(2, "0");
+  const day = match[3].padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function normalizeTime(value: string): string | null {
+  const cleaned = value.trim();
+  if (!cleaned) {
+    return null;
+  }
+
+  const match = cleaned.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
+  if (!match) {
+    return null;
+  }
+
+  const hh = match[1].padStart(2, "0");
+  const mm = match[2].padStart(2, "0");
+  const ss = (match[3] || "0").padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+function parsePublishFields(dateCell: string, timeCell: string): { publishDate: string; publishTime: string } | null {
+  const normalizedDateCell = dateCell.trim().replace(/\s+/g, " ");
   const normalizedTimeCell = timeCell.trim().replace(/\s+/g, " ");
 
-  const parts = normalizedDateCell.split(" ");
-  const publishDate = parts[0] || normalizedDateCell;
-  const publishTime = normalizedTimeCell || parts[1] || "";
+  const datePart = normalizedDateCell.split(" ")[0] || "";
+  const timePart = normalizedTimeCell || normalizedDateCell.split(" ")[1] || "";
+
+  const publishDate = normalizeDate(datePart);
+  const publishTime = normalizeTime(timePart);
+  if (!publishDate || !publishTime) {
+    return null;
+  }
 
   return { publishDate, publishTime };
 }
@@ -187,7 +289,7 @@ async function fetchHtml(url: string): Promise<string> {
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
     try {
-      debugLog("Fetch start", { url, attempt, attempts, timeoutMs: FETCH_TIMEOUT_MS });
+      debugLog("Fetch start", { url, attempt, attempts, timeoutMs: FETCH_TIMEOUT_MS, connectTimeoutMs: FETCH_CONNECT_TIMEOUT_MS });
       const res = await fetch(url, {
         headers: { "User-Agent": "boc-watcher" },
         signal: controller.signal,
@@ -222,10 +324,6 @@ async function fetchHtml(url: string): Promise<string> {
   throw lastError instanceof Error ? lastError : new Error("Unknown fetch error");
 }
 
-function normalizeCurrencyName(value: string): string {
-  return value.replace(/\s+/g, "").trim();
-}
-
 function extractQuotes(html: string, targets: Set<string>): Quote[] {
   const $ = cheerio.load(html);
   const result: Quote[] = [];
@@ -238,15 +336,17 @@ function extractQuotes(html: string, targets: Set<string>): Quote[] {
         return;
       }
 
-      const currencyNameRaw = $(tds[0]).text().trim();
-      const currencyName = normalizeCurrencyName(currencyNameRaw);
+      const currencyName = normalizeCurrencyName($(tds[0]).text().trim());
       if (!targets.has(currencyName)) {
         return;
       }
 
       const publish = parsePublishFields($(tds[6]).text(), $(tds[7]).text());
+      if (!publish) {
+        return;
+      }
 
-      const quote: Quote = {
+      result.push({
         currencyName,
         spotBuy: parseRate($(tds[1]).text()),
         cashBuy: parseRate($(tds[2]).text()),
@@ -255,9 +355,7 @@ function extractQuotes(html: string, targets: Set<string>): Quote[] {
         bocConversionPrice: parseRate($(tds[5]).text()),
         publishDate: publish.publishDate,
         publishTime: publish.publishTime,
-      };
-
-      result.push(quote);
+      });
     });
   });
 
@@ -270,93 +368,89 @@ function extractQuotes(html: string, targets: Set<string>): Quote[] {
 }
 
 function tableExists(db: Database.Database, tableName: string): boolean {
-  const row = db.prepare(`
-    SELECT name FROM sqlite_master WHERE type='table' AND name=?
-  `).get(tableName) as { name: string } | undefined;
+  const row = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).get(tableName) as { name: string } | undefined;
   return Boolean(row?.name);
 }
 
 function createQuoteTable(db: Database.Database): void {
   db.exec(`
-  CREATE TABLE IF NOT EXISTS "${TABLE_NAME}"(
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    currency_name TEXT NOT NULL,
-    spot_buy REAL,
-    cash_buy REAL,
-    spot_sell REAL,
-    cash_sell REAL,
-    boc_conversion_price REAL,
-    publish_date TEXT NOT NULL,
-    publish_time TEXT NOT NULL,
-    fetched_at TEXT NOT NULL,
-    UNIQUE(currency_name, publish_date, publish_time)
-  );
+    CREATE TABLE IF NOT EXISTS "${QUOTE_TABLE_NAME}"(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      currency_name TEXT NOT NULL,
+      spot_buy REAL,
+      cash_buy REAL,
+      spot_sell REAL,
+      cash_sell REAL,
+      boc_conversion_price REAL,
+      publish_date TEXT NOT NULL,
+      publish_time TEXT NOT NULL,
+      fetched_at TEXT NOT NULL,
+      UNIQUE(currency_name, publish_date, publish_time)
+    );
   `);
 }
 
-function hasTargetSchema(db: Database.Database): boolean {
-  if (!tableExists(db, TABLE_NAME)) {
-    return false;
-  }
-
-  const columns = db.prepare(`PRAGMA table_info("${TABLE_NAME}")`).all() as Array<{ name: string }>;
-  return columns.some((column) => column.name === "id")
-    && columns.some((column) => column.name === "currency_name")
-    && columns.some((column) => column.name === "publish_date")
-    && columns.some((column) => column.name === "publish_time");
+function createNotificationTable(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS "${NOTIFICATION_TABLE_NAME}"(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dedupe_key TEXT NOT NULL UNIQUE,
+      currency_name TEXT NOT NULL,
+      publish_date TEXT NOT NULL,
+      publish_time TEXT NOT NULL,
+      diff REAL NOT NULL,
+      threshold REAL NOT NULL,
+      spot_sell REAL NOT NULL,
+      open_spot_sell REAL NOT NULL,
+      subject TEXT NOT NULL,
+      body_text TEXT NOT NULL,
+      status TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      next_attempt_at_ms INTEGER NOT NULL,
+      last_error TEXT,
+      locked_at_ms INTEGER,
+      sent_at_ms INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_notifications_status_next ON "${NOTIFICATION_TABLE_NAME}"(status, next_attempt_at_ms);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_notifications_sent_currency ON "${NOTIFICATION_TABLE_NAME}"(currency_name, sent_at_ms);`);
+  db.exec(`UPDATE "${NOTIFICATION_TABLE_NAME}" SET diff = ROUND(diff, 3) WHERE diff IS NOT NULL;`);
 }
 
-function migrateFromLegacyTable(db: Database.Database, legacyTableName: string): void {
+function migrateLegacyQuotes(db: Database.Database, legacyTableName: string): void {
   if (!tableExists(db, legacyTableName)) {
     return;
   }
 
   const columns = db.prepare(`PRAGMA table_info("${legacyTableName}")`).all() as Array<{ name: string }>;
-  const hasNewColumns = columns.some((column) => column.name === "currency_name")
-    && columns.some((column) => column.name === "publish_date")
-    && columns.some((column) => column.name === "publish_time");
+  const hasModernColumns = columns.some((c) => c.name === "currency_name")
+    && columns.some((c) => c.name === "publish_date")
+    && columns.some((c) => c.name === "publish_time");
 
-  if (hasNewColumns) {
+  if (hasModernColumns) {
     db.exec(`
-      INSERT OR IGNORE INTO "${TABLE_NAME}"(
-        currency_name,
-        spot_buy,
-        cash_buy,
-        spot_sell,
-        cash_sell,
-        boc_conversion_price,
-        publish_date,
-        publish_time,
-        fetched_at
+      INSERT OR IGNORE INTO "${QUOTE_TABLE_NAME}"(
+        currency_name, spot_buy, cash_buy, spot_sell, cash_sell, boc_conversion_price, publish_date, publish_time, fetched_at
       )
       SELECT
-        currency_name,
-        spot_buy,
-        cash_buy,
-        spot_sell,
-        cash_sell,
-        boc_conversion_price,
-        publish_date,
-        publish_time,
-        fetched_at
-      FROM "${legacyTableName}"
+        currency_name, spot_buy, cash_buy, spot_sell, cash_sell, boc_conversion_price, publish_date, publish_time, fetched_at
+      FROM "${legacyTableName}";
     `);
   } else {
     db.prepare(`
-      INSERT OR IGNORE INTO "${TABLE_NAME}"(
-        currency_name,
-        spot_sell,
-        publish_date,
-        publish_time,
-        fetched_at
+      INSERT OR IGNORE INTO "${QUOTE_TABLE_NAME}"(
+        currency_name, spot_sell, publish_date, publish_time, fetched_at
       )
       SELECT
         COALESCE(currency, ?) AS currency_name,
         spot_sell,
-        COALESCE(quote_date, '') AS publish_date,
-        COALESCE(publish_time, '') AS publish_time,
-        COALESCE(fetched_at, ?) AS fetched_at
-      FROM "${legacyTableName}"
+        COALESCE(quote_date, ''),
+        COALESCE(publish_time, ''),
+        COALESCE(fetched_at, ?)
+      FROM "${legacyTableName}";
     `).run(CURRENCIES[0] || "英镑", nowInTimezone());
   }
 
@@ -364,63 +458,129 @@ function migrateFromLegacyTable(db: Database.Database, legacyTableName: string):
 }
 
 function initDb(db: Database.Database): void {
-  if (!hasTargetSchema(db)) {
-    if (tableExists(db, TABLE_NAME)) {
-      db.exec(`ALTER TABLE "${TABLE_NAME}" RENAME TO "${TABLE_NAME}_legacy";`);
-    }
-    createQuoteTable(db);
-    migrateFromLegacyTable(db, `${TABLE_NAME}_legacy`);
-  }
+  createQuoteTable(db);
+  createNotificationTable(db);
 
-  migrateFromLegacyTable(db, "gbp-cny");
-  if (tableExists(db, "gbp-cny_old")) {
-    migrateFromLegacyTable(db, "gbp-cny_old");
+  migrateLegacyQuotes(db, "gbp-cny");
+  migrateLegacyQuotes(db, "gbp-cny_old");
+  if (tableExists(db, `${QUOTE_TABLE_NAME}_legacy`)) {
+    migrateLegacyQuotes(db, `${QUOTE_TABLE_NAME}_legacy`);
   }
 }
 
-function shouldSendAlertEmail(currencyName: string, nowMs: number): boolean {
+function buildNotificationPayload(quote: Quote, diff: number, openSpotSell: number): NotificationPayload {
+  const thresholdKey = ALERT_THRESHOLD.toFixed(6);
+  const dedupeKey = `${quote.currencyName}|${quote.publishDate}|${quote.publishTime}|threshold:${thresholdKey}`;
+  const subject = `[BOC Watcher] ${quote.currencyName} alert ${quote.spotSell}`;
+  const bodyText = [
+    "FX threshold alert",
+    `publishDate: ${quote.publishDate}`,
+    `publishTime: ${quote.publishTime}`,
+    `currency: ${quote.currencyName}`,
+    `spotSell: ${quote.spotSell}`,
+    `openSpotSell: ${openSpotSell}`,
+    `diff: ${formatTo3(diff)}`,
+    `threshold: ${ALERT_THRESHOLD}`,
+    `fetchedAt: ${nowInTimezone()}`,
+  ].join("\n");
+
+  return {
+    dedupeKey,
+    currencyName: quote.currencyName,
+    publishDate: quote.publishDate,
+    publishTime: quote.publishTime,
+    diff,
+    threshold: ALERT_THRESHOLD,
+    spotSell: quote.spotSell as number,
+    openSpotSell,
+    subject,
+    bodyText,
+  };
+}
+
+function shouldEnqueueByCooldown(db: Database.Database, currencyName: string, nowMs: number): boolean {
   const cooldownMs = ALERT_COOLDOWN_MINUTES * 60 * 1000;
   if (cooldownMs <= 0) {
     return true;
   }
 
-  const last = lastAlertSentAtByCurrency.get(currencyName) || 0;
-  return nowMs - last >= cooldownMs;
+  const row = db.prepare(`
+    SELECT sent_at_ms FROM "${NOTIFICATION_TABLE_NAME}"
+    WHERE currency_name=? AND status='sent' AND sent_at_ms IS NOT NULL
+    ORDER BY sent_at_ms DESC LIMIT 1
+  `).get(currencyName) as { sent_at_ms: number } | undefined;
+
+  if (!row) {
+    return true;
+  }
+
+  return nowMs - row.sent_at_ms >= cooldownMs;
 }
 
-async function sendAlertEmail(context: AlertContext): Promise<void> {
+async function processNotificationQueue(db: Database.Database): Promise<void> {
+  const nowMs = Date.now();
+  const pending = db.prepare(`
+    SELECT * FROM "${NOTIFICATION_TABLE_NAME}"
+    WHERE status='pending' AND next_attempt_at_ms<=? AND attempts<max_attempts
+    ORDER BY id ASC
+    LIMIT 10
+  `).all(nowMs) as NotificationRow[];
+
+  if (pending.length === 0) {
+    return;
+  }
+
+  if (!canSendEmail()) {
+    debugLog("Notification queue has pending rows but email is disabled/misconfigured", { count: pending.length });
+    return;
+  }
+
   const transporter = getMailer();
   if (!transporter) {
     return;
   }
 
-  const nowMs = Date.now();
-  if (!shouldSendAlertEmail(context.quote.currencyName, nowMs)) {
-    debugLog("Alert suppressed by cooldown", context.quote.currencyName);
-    return;
+  const claimStmt = db.prepare(`
+    UPDATE "${NOTIFICATION_TABLE_NAME}"
+    SET status='sending', attempts=attempts+1, locked_at_ms=?, updated_at=?
+    WHERE id=? AND status='pending' AND next_attempt_at_ms<=? AND attempts<max_attempts
+  `);
+
+  const markSentStmt = db.prepare(`
+    UPDATE "${NOTIFICATION_TABLE_NAME}"
+    SET status='sent', sent_at_ms=?, updated_at=?, last_error=NULL
+    WHERE id=?
+  `);
+
+  const markFailedStmt = db.prepare(`
+    UPDATE "${NOTIFICATION_TABLE_NAME}"
+    SET status='pending', next_attempt_at_ms=?, last_error=?, updated_at=?
+    WHERE id=?
+  `);
+
+  for (const row of pending) {
+    const claimed = claimStmt.run(nowMs, nowInTimezone(), row.id, nowMs);
+    if (claimed.changes === 0) {
+      continue;
+    }
+
+    try {
+      await transporter.sendMail({
+        from: MAIL_FROM,
+        to: MAIL_TO_RECIPIENTS,
+        subject: row.subject,
+        text: row.body_text,
+      });
+      markSentStmt.run(Date.now(), nowInTimezone(), row.id);
+      debugLog("Notification sent", { id: row.id, dedupeKey: row.dedupe_key });
+    } catch (error) {
+      const attempts = row.attempts + 1;
+      const backoffMs = Math.min(15 * 60 * 1000, Math.pow(2, attempts) * 1000);
+      const nextAttemptMs = Date.now() + backoffMs;
+      markFailedStmt.run(nextAttemptMs, String(error), nowInTimezone(), row.id);
+      console.error("Failed to send queued notification", { id: row.id, error });
+    }
   }
-
-  const subject = `[BOC Watcher] ${context.quote.currencyName} alert ${context.quote.spotSell}`;
-  const text = [
-    "FX threshold alert",
-    `publishDate: ${context.quote.publishDate}`,
-    `publishTime: ${context.quote.publishTime}`,
-    `currency: ${context.quote.currencyName}`,
-    `spotSell: ${context.quote.spotSell}`,
-    `openSpotSell: ${context.openSpotSell}`,
-    `diff: ${context.diff}`,
-    `threshold: ${context.threshold}`,
-    `fetchedAt: ${nowInTimezone()}`,
-  ].join("\n");
-
-  await transporter.sendMail({
-    from: MAIL_FROM,
-    to: MAIL_TO,
-    subject,
-    text,
-  });
-
-  lastAlertSentAtByCurrency.set(context.quote.currencyName, nowMs);
 }
 
 function logEmailConfigWarnings(): void {
@@ -429,22 +589,14 @@ function logEmailConfigWarnings(): void {
   }
 
   if (!canSendEmail()) {
-    console.warn("ALERT email enabled but SMTP/MAIL settings are incomplete. Email alerts will be skipped.");
+    console.warn("ALERT email enabled but SMTP/MAIL settings are incomplete. Notifications will remain pending.");
   }
 }
 
 function createPoller(db: Database.Database) {
-  const insertStmt = db.prepare(`
-    INSERT INTO "${TABLE_NAME}"(
-      currency_name,
-      spot_buy,
-      cash_buy,
-      spot_sell,
-      cash_sell,
-      boc_conversion_price,
-      publish_date,
-      publish_time,
-      fetched_at
+  const insertQuoteStmt = db.prepare(`
+    INSERT INTO "${QUOTE_TABLE_NAME}"(
+      currency_name, spot_buy, cash_buy, spot_sell, cash_sell, boc_conversion_price, publish_date, publish_time, fetched_at
     )
     VALUES (?,?,?,?,?,?,?,?,?)
     ON CONFLICT(currency_name, publish_date, publish_time) DO UPDATE SET
@@ -457,9 +609,17 @@ function createPoller(db: Database.Database) {
   `);
 
   const openStmt = db.prepare<[string, string], OpenRow>(`
-    SELECT spot_sell FROM "${TABLE_NAME}"
-    WHERE currency_name=? AND publish_date=? AND spot_sell IS NOT NULL
+    SELECT spot_sell FROM "${QUOTE_TABLE_NAME}"
+    WHERE currency_name=? AND publish_date=? AND spot_sell IS NOT NULL AND publish_time<>''
     ORDER BY publish_time ASC LIMIT 1
+  `);
+
+  const enqueueStmt = db.prepare(`
+    INSERT OR IGNORE INTO "${NOTIFICATION_TABLE_NAME}"(
+      dedupe_key, currency_name, publish_date, publish_time, diff, threshold, spot_sell, open_spot_sell,
+      subject, body_text, status, attempts, max_attempts, next_attempt_at_ms, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 5, ?, ?, ?)
   `);
 
   const targets = new Set(CURRENCIES);
@@ -468,68 +628,68 @@ function createPoller(db: Database.Database) {
     const startedAt = Date.now();
     debugLog("Poll tick start", { targets: CURRENCIES });
 
-    const html = await fetchHtml(BOC_URL);
-    const quotes = extractQuotes(html, targets);
+    try {
+      const html = await fetchHtml(BOC_URL);
+      const quotes = extractQuotes(html, targets);
 
-    if (quotes.length === 0) {
-      if (DEBUG) {
-        const allCurrencies = new Set<string>();
-        const $ = cheerio.load(html);
-        $("table tr").each((_, row) => {
-          const first = $(row).find("td").first();
-          if (!first.length) {
-            return;
-          }
-          const text = normalizeCurrencyName(first.text());
-          if (text) {
-            allCurrencies.add(text);
-          }
-        });
-
-        debugLog("No target currencies matched", {
-          targets: [...targets],
-          sampleCurrencies: [...allCurrencies].slice(0, 20),
-        });
+      if (quotes.length === 0) {
+        console.warn("No configured currencies found in current page", { currencies: CURRENCIES });
       }
-      console.warn("No configured currencies found in current page", { currencies: CURRENCIES });
-      return;
-    }
 
-    for (const quote of quotes) {
-      insertStmt.run(
-        quote.currencyName,
-        quote.spotBuy,
-        quote.cashBuy,
-        quote.spotSell,
-        quote.cashSell,
-        quote.bocConversionPrice,
-        quote.publishDate,
-        quote.publishTime,
-        nowInTimezone(),
-      );
+      for (const quote of quotes) {
+        insertQuoteStmt.run(
+          quote.currencyName,
+          quote.spotBuy,
+          quote.cashBuy,
+          quote.spotSell,
+          quote.cashSell,
+          quote.bocConversionPrice,
+          quote.publishDate,
+          quote.publishTime,
+          nowInTimezone(),
+        );
 
-      const open = openStmt.get(quote.currencyName, quote.publishDate);
-      if (open && quote.spotSell !== null) {
-        const diff = Math.abs(quote.spotSell - open.spot_sell);
-        if (diff > ALERT_THRESHOLD) {
-          console.log("ALERT", quote.currencyName, diff, quote.spotSell, open.spot_sell);
-          try {
-            await sendAlertEmail({
-              diff,
-              threshold: ALERT_THRESHOLD,
-              quote,
-              openSpotSell: open.spot_sell,
-            });
-          } catch (error) {
-            console.error("Failed to send alert email", error);
+        const open = openStmt.get(quote.currencyName, quote.publishDate);
+        if (open && quote.spotSell !== null) {
+          if (!ALERT_CURRENCIES.has(quote.currencyName)) {
+            debugLog("Alert currency filtered out", quote.currencyName);
+            continue;
+          }
+
+          const rawDiff = Math.abs(quote.spotSell - open.spot_sell);
+          const diff = roundTo3(rawDiff);
+          if (rawDiff > ALERT_THRESHOLD) {
+            const nowMs = Date.now();
+            if (shouldEnqueueByCooldown(db, quote.currencyName, nowMs)) {
+              const payload = buildNotificationPayload(quote, diff, open.spot_sell);
+              enqueueStmt.run(
+                payload.dedupeKey,
+                payload.currencyName,
+                payload.publishDate,
+                payload.publishTime,
+                payload.diff,
+                payload.threshold,
+                payload.spotSell,
+                payload.openSpotSell,
+                payload.subject,
+                payload.bodyText,
+                nowMs,
+                nowInTimezone(),
+                nowInTimezone(),
+              );
+              console.log("ALERT-QUEUED", quote.currencyName, formatTo3(diff), quote.spotSell, open.spot_sell);
+            } else {
+              debugLog("Alert suppressed by cooldown", quote.currencyName);
+            }
           }
         }
+
+        console.log("OK", quote.currencyName, quote.publishDate, quote.publishTime, quote.spotSell);
       }
-
-      console.log("OK", quote.currencyName, quote.publishDate, quote.publishTime, quote.spotSell);
+    } finally {
+      await processNotificationQueue(db);
+      debugLog("Poll tick done", { durationMs: Date.now() - startedAt });
     }
-
-    debugLog("Poll tick done", { durationMs: Date.now() - startedAt, rows: quotes.length });
   };
 }
 
@@ -550,11 +710,14 @@ export function startWatcher(): { stop: () => void } {
     FETCH_RETRIES,
     FETCH_RETRY_BASE_DELAY_MS,
     CURRENCIES,
+    ALERT_CURRENCIES: [...ALERT_CURRENCIES],
+    MAIL_TO_RECIPIENTS,
     DEBUG,
   });
 
   let polling = false;
   const pollOnce = createPoller(db);
+
   const runTick = async () => {
     if (polling) {
       console.warn("Previous poll still running, skip this tick");

@@ -10,6 +10,7 @@ Features:
 - Uses **货币名称 + 发布日期 + 发布时间** as UPSERT key
 - Computes difference vs the day's opening price
 - Sends email alert (with cooldown) when threshold is exceeded
+- Uses DB-backed notification queue (emails are sent by consuming notification rows)
 
 ## Install
 
@@ -37,7 +38,12 @@ Network resilience options:
 Collection and debug options:
 
 - `CURRENCIES` (comma-separated, e.g. `英镑,美元,欧元`)
+- `ALERT_CURRENCIES` (comma-separated; controls which currencies can trigger/send alerts; defaults to `CURRENCIES`)
 - `DEBUG` (`true` or `false`)
+
+Email recipients:
+
+- `MAIL_TO` supports multiple recipients separated by comma/semicolon.
 
 ## Run (dev)
 
@@ -61,6 +67,10 @@ npm run service -- start
 npm run service -- status
 npm run service -- logs
 npm run service -- logs -f
+npm run service -- notifications
+npm run service -- notifications 50
+npm run service -- resend 123
+npm run service -- clear-notifications
 npm run service -- restart
 npm run service -- stop
 ```
@@ -101,6 +111,28 @@ Columns:
 Unique key:
 
 - (currency_name, publish_date, publish_time)
+
+Notification queue table:
+
+```
+"fx_notifications"
+```
+
+Important columns:
+
+- id (INTEGER PRIMARY KEY AUTOINCREMENT)
+- dedupe_key (UNIQUE)
+- currency_name, publish_date, publish_time
+- diff, threshold, spot_sell, open_spot_sell
+- status (`pending` / `sending` / `sent`)
+- attempts, max_attempts, next_attempt_at_ms
+- sent_at_ms, last_error
+
+Notes:
+
+- Threshold events are first inserted into `fx_notifications`.
+- Email sender consumes pending rows and updates status.
+- This makes notification sending state persistent across process restarts.
 
 ## Deploy
 

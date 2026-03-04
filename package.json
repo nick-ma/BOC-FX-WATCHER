@@ -1,5 +1,5 @@
 {
-  "name": "boc-gbp-cny-watcher",
+  "name": "boc-fx-watcher",
   "version": "1.0.0",
   "private": true,
   "type": "commonjs",
