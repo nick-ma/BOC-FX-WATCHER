@@ -45,6 +45,13 @@ Email recipients:
 
 - `MAIL_TO` supports multiple recipients separated by comma/semicolon.
 
+Exchange service time window (email sending guard):
+
+- `BOC_EXCHANGE_SERVICE_START` (default `07:00`)
+- `BOC_EXCHANGE_SERVICE_END` (default `23:00`)
+- Notification emails are sent only within this time window (based on `TIMEZONE`).
+- Outside the window, notification rows stay pending and will be retried in later ticks.
+
 ## Run (dev)
 
 ```bash

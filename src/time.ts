@@ -22,3 +22,16 @@ export function formatInTimezone(date: Date): string {
 export function nowInTimezone(): string {
   return formatInTimezone(new Date());
 }
+
+export function currentMinutesInTimezone(): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+
+  const hour = Number(parts.find((part) => part.type === "hour")?.value || "0");
+  const minute = Number(parts.find((part) => part.type === "minute")?.value || "0");
+  return hour * 60 + minute;
+}

@@ -3,6 +3,10 @@ import nodemailer from "nodemailer";
 import {
   ALERT_COOLDOWN_MINUTES,
   ALERT_EMAIL_ENABLED,
+  BOC_EXCHANGE_SERVICE_END,
+  BOC_EXCHANGE_SERVICE_END_MINUTES,
+  BOC_EXCHANGE_SERVICE_START,
+  BOC_EXCHANGE_SERVICE_START_MINUTES,
   ALERT_THRESHOLD,
   MAIL_FROM,
   MAIL_TO_RECIPIENTS,
@@ -14,7 +18,7 @@ import {
 } from "./config";
 import { NOTIFICATION_TABLE_NAME } from "./db";
 import { debugLog } from "./logging";
-import { nowInTimezone } from "./time";
+import { currentMinutesInTimezone, nowInTimezone } from "./time";
 import { NotificationPayload, NotificationRow, Quote } from "./types";
 import { formatTo3 } from "./utils";
 
@@ -26,6 +30,18 @@ export function canSendEmail(): boolean {
   }
 
   return Boolean(SMTP_HOST && SMTP_PORT > 0 && SMTP_USER && SMTP_PASS && MAIL_FROM && MAIL_TO_RECIPIENTS.length > 0);
+}
+
+function isWithinExchangeServiceHours(): boolean {
+  const nowMinutes = currentMinutesInTimezone();
+  const start = BOC_EXCHANGE_SERVICE_START_MINUTES;
+  const end = BOC_EXCHANGE_SERVICE_END_MINUTES;
+
+  if (start <= end) {
+    return nowMinutes >= start && nowMinutes <= end;
+  }
+
+  return nowMinutes >= start || nowMinutes <= end;
 }
 
 function getMailer(): nodemailer.Transporter | null {
@@ -114,6 +130,15 @@ export async function processNotificationQueue(db: Database.Database): Promise<v
 
   if (!canSendEmail()) {
     debugLog("Notification queue has pending rows but email is disabled/misconfigured", { count: pending.length });
+    return;
+  }
+
+  if (!isWithinExchangeServiceHours()) {
+    debugLog("Notification queue paused outside BOC exchange service hours", {
+      count: pending.length,
+      serviceStart: BOC_EXCHANGE_SERVICE_START,
+      serviceEnd: BOC_EXCHANGE_SERVICE_END,
+    });
     return;
   }
 
