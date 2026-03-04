@@ -13,11 +13,25 @@ export type OpenRow = {
   spot_sell: number;
 };
 
+export type QuoteWindowRow = {
+  min_spot_sell: number | null;
+  max_spot_sell: number | null;
+  sample_count?: number;
+};
+
+export type AlertRuleMatch = {
+  ruleId: string;
+  threshold: number;
+  diff: number;
+  reason: string;
+};
+
 export type NotificationPayload = {
   dedupeKey: string;
   currencyName: string;
   publishDate: string;
   publishTime: string;
+  ruleId: string;
   diff: number;
   threshold: number;
   spotSell: number;
@@ -42,4 +56,27 @@ export type NotificationRow = {
   attempts: number;
   max_attempts: number;
   next_attempt_at_ms: number;
+};
+
+export type QuoteQuery = {
+  page: number;
+  pageSize: number;
+  currencyName?: string;
+  startDate?: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+};
+
+export type QuoteRecord = {
+  id: number;
+  currency_name: string;
+  spot_buy: number | null;
+  cash_buy: number | null;
+  spot_sell: number | null;
+  cash_sell: number | null;
+  boc_conversion_price: number | null;
+  publish_date: string;
+  publish_time: string;
+  fetched_at: string;
 };

@@ -11,6 +11,34 @@ function parseBoolean(value: string | undefined, defaultValue: boolean): boolean
   return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 }
 
+function parseNumber(value: string | undefined, defaultValue: number, name: string): number {
+  if (value === undefined || !value.trim()) {
+    return defaultValue;
+  }
+
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    console.warn(`Invalid numeric value for ${name}: '${value}', fallback to ${defaultValue}.`);
+    return defaultValue;
+  }
+
+  return n;
+}
+
+function parseOptionalNumber(value: string | undefined, name: string): number | null {
+  if (value === undefined || !value.trim()) {
+    return null;
+  }
+
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    console.warn(`Invalid numeric value for ${name}: '${value}', rule may be disabled.`);
+    return null;
+  }
+
+  return n;
+}
+
 function normalizeCurrencyName(value: string): string {
   return value.replace(/\s+/g, "").trim();
 }
@@ -107,3 +135,47 @@ export const DEBUG = parseBoolean(process.env.DEBUG, false);
 const LEGACY_CURRENCY_NAME = process.env.CURRENCY_NAME;
 export const CURRENCIES = parseCurrencies(process.env.CURRENCIES, LEGACY_CURRENCY_NAME || "英镑");
 export const ALERT_CURRENCIES = parseAlertCurrencies(process.env.ALERT_CURRENCIES, CURRENCIES);
+
+export const ALERT_RULE_TODAY_ENABLED = parseBoolean(process.env.ALERT_RULE_TODAY_ENABLED, false);
+export const ALERT_RULE_TODAY_DELTA_MIN = parseNumber(process.env.ALERT_RULE_TODAY_DELTA_MIN, 0, "ALERT_RULE_TODAY_DELTA_MIN");
+export const ALERT_RULE_TODAY_MIN_SAMPLES = Math.max(
+  0,
+  Math.floor(parseNumber(process.env.ALERT_RULE_TODAY_MIN_SAMPLES, 10, "ALERT_RULE_TODAY_MIN_SAMPLES")),
+);
+
+export const ALERT_RULE_3D_ENABLED = parseBoolean(process.env.ALERT_RULE_3D_ENABLED, false);
+export const ALERT_RULE_3D_DELTA_MIN = parseNumber(process.env.ALERT_RULE_3D_DELTA_MIN, 0, "ALERT_RULE_3D_DELTA_MIN");
+
+export const ALERT_RULE_7D_ENABLED = parseBoolean(process.env.ALERT_RULE_7D_ENABLED, false);
+export const ALERT_RULE_7D_DELTA_MIN = parseNumber(process.env.ALERT_RULE_7D_DELTA_MIN, 0, "ALERT_RULE_7D_DELTA_MIN");
+
+export const ALERT_RULE_30D_ENABLED = parseBoolean(process.env.ALERT_RULE_30D_ENABLED, false);
+export const ALERT_RULE_30D_DELTA_MIN = parseNumber(process.env.ALERT_RULE_30D_DELTA_MIN, 0, "ALERT_RULE_30D_DELTA_MIN");
+
+const FIXED_BAND_LOWER = parseOptionalNumber(process.env.ALERT_RULE_FIXED_LOWER_LIMIT, "ALERT_RULE_FIXED_LOWER_LIMIT");
+const FIXED_BAND_UPPER = parseOptionalNumber(process.env.ALERT_RULE_FIXED_UPPER_LIMIT, "ALERT_RULE_FIXED_UPPER_LIMIT");
+const FIXED_BAND_SWITCH = parseBoolean(process.env.ALERT_RULE_FIXED_BAND_ENABLED, false);
+
+export const ALERT_RULE_FIXED_LOWER_LIMIT = FIXED_BAND_LOWER;
+export const ALERT_RULE_FIXED_UPPER_LIMIT = FIXED_BAND_UPPER;
+export const ALERT_RULE_FIXED_BAND_ENABLED = (() => {
+  if (!FIXED_BAND_SWITCH) {
+    return false;
+  }
+
+  if (FIXED_BAND_LOWER === null || FIXED_BAND_UPPER === null) {
+    console.warn("ALERT_RULE_FIXED_BAND_ENABLED=true but fixed limits are missing/invalid, disable fixed-band rule.");
+    return false;
+  }
+
+  if (FIXED_BAND_UPPER < FIXED_BAND_LOWER) {
+    console.warn("Fixed-band limits invalid: upper < lower, disable fixed-band rule.");
+    return false;
+  }
+
+  return true;
+})();
+
+export const API_ENABLED = parseBoolean(process.env.API_ENABLED, true);
+export const API_HOST = process.env.API_HOST || "0.0.0.0";
+export const API_PORT = Math.floor(parseNumber(process.env.API_PORT, 8787, "API_PORT"));

@@ -8,6 +8,18 @@ import {
   BOC_EXCHANGE_SERVICE_START,
   BOC_EXCHANGE_SERVICE_START_MINUTES,
   ALERT_THRESHOLD,
+  ALERT_RULE_30D_DELTA_MIN,
+  ALERT_RULE_30D_ENABLED,
+  ALERT_RULE_3D_DELTA_MIN,
+  ALERT_RULE_3D_ENABLED,
+  ALERT_RULE_7D_DELTA_MIN,
+  ALERT_RULE_7D_ENABLED,
+  ALERT_RULE_FIXED_BAND_ENABLED,
+  ALERT_RULE_FIXED_LOWER_LIMIT,
+  ALERT_RULE_FIXED_UPPER_LIMIT,
+  ALERT_RULE_TODAY_DELTA_MIN,
+  ALERT_RULE_TODAY_ENABLED,
+  ALERT_RULE_TODAY_MIN_SAMPLES,
   MAIL_FROM,
   MAIL_TO_RECIPIENTS,
   SMTP_HOST,
@@ -19,7 +31,7 @@ import {
 import { NOTIFICATION_TABLE_NAME } from "./db";
 import { debugLog } from "./logging";
 import { currentMinutesInTimezone, nowInTimezone } from "./time";
-import { NotificationPayload, NotificationRow, Quote } from "./types";
+import { AlertRuleMatch, NotificationPayload, NotificationRow, Quote, QuoteWindowRow } from "./types";
 import { formatTo3 } from "./utils";
 
 let mailTransporter: nodemailer.Transporter | null = null;
@@ -66,19 +78,21 @@ function getMailer(): nodemailer.Transporter | null {
   return mailTransporter;
 }
 
-export function buildNotificationPayload(quote: Quote, diff: number, openSpotSell: number): NotificationPayload {
-  const thresholdKey = ALERT_THRESHOLD.toFixed(6);
-  const dedupeKey = `${quote.currencyName}|${quote.publishDate}|${quote.publishTime}|threshold:${thresholdKey}`;
-  const subject = `[BOC Watcher] ${quote.currencyName} alert ${quote.spotSell}`;
+export function buildNotificationPayload(quote: Quote, match: AlertRuleMatch, openSpotSell: number): NotificationPayload {
+  const thresholdKey = match.threshold.toFixed(6);
+  const dedupeKey = `${quote.currencyName}|${quote.publishDate}|${quote.publishTime}|rule:${match.ruleId}|threshold:${thresholdKey}`;
+  const subject = `[BOC Watcher] ${quote.currencyName} ${match.ruleId} alert ${quote.spotSell}`;
   const bodyText = [
-    "FX threshold alert",
+    "FX rule alert",
+    `ruleId: ${match.ruleId}`,
+    `reason: ${match.reason}`,
     `publishDate: ${quote.publishDate}`,
     `publishTime: ${quote.publishTime}`,
     `currency: ${quote.currencyName}`,
     `spotSell: ${quote.spotSell}`,
     `openSpotSell: ${openSpotSell}`,
-    `diff: ${formatTo3(diff)}`,
-    `threshold: ${ALERT_THRESHOLD}`,
+    `diff: ${formatTo3(match.diff)}`,
+    `threshold: ${match.threshold}`,
     `fetchedAt: ${nowInTimezone()}`,
   ].join("\n");
 
@@ -87,13 +101,111 @@ export function buildNotificationPayload(quote: Quote, diff: number, openSpotSel
     currencyName: quote.currencyName,
     publishDate: quote.publishDate,
     publishTime: quote.publishTime,
-    diff,
-    threshold: ALERT_THRESHOLD,
+    ruleId: match.ruleId,
+    diff: match.diff,
+    threshold: match.threshold,
     spotSell: quote.spotSell as number,
     openSpotSell,
     subject,
     bodyText,
   };
+}
+
+function addWindowBreakRule(
+  matches: AlertRuleMatch[],
+  ruleId: string,
+  enabled: boolean,
+  deltaMin: number,
+  currentSpotSell: number,
+  window: QuoteWindowRow,
+): void {
+  if (!enabled) {
+    return;
+  }
+
+  if (window.max_spot_sell === null || window.min_spot_sell === null) {
+    return;
+  }
+
+  if (currentSpotSell > window.max_spot_sell) {
+    const diff = currentSpotSell - window.max_spot_sell;
+    if (diff >= deltaMin) {
+      matches.push({
+        ruleId,
+        threshold: deltaMin,
+        diff,
+        reason: `spotSell(${formatTo3(currentSpotSell)}) > max(${formatTo3(window.max_spot_sell)})`,
+      });
+    }
+    return;
+  }
+
+  if (currentSpotSell < window.min_spot_sell) {
+    const diff = window.min_spot_sell - currentSpotSell;
+    if (diff >= deltaMin) {
+      matches.push({
+        ruleId,
+        threshold: deltaMin,
+        diff,
+        reason: `spotSell(${formatTo3(currentSpotSell)}) < min(${formatTo3(window.min_spot_sell)})`,
+      });
+    }
+  }
+}
+
+export function evaluateAlertRules(params: {
+  quote: Quote;
+  todayWindow: QuoteWindowRow;
+  day3Window: QuoteWindowRow;
+  day7Window: QuoteWindowRow;
+  day30Window: QuoteWindowRow;
+  openSpotSell: number;
+}): AlertRuleMatch[] {
+  const { quote, todayWindow, day3Window, day7Window, day30Window, openSpotSell } = params;
+  if (quote.spotSell === null) {
+    return [];
+  }
+
+  const matches: AlertRuleMatch[] = [];
+  const currentSpotSell = quote.spotSell;
+
+  const todaySampleCount = todayWindow.sample_count || 0;
+  if (todaySampleCount > ALERT_RULE_TODAY_MIN_SAMPLES) {
+    addWindowBreakRule(matches, "today-break", ALERT_RULE_TODAY_ENABLED, ALERT_RULE_TODAY_DELTA_MIN, currentSpotSell, todayWindow);
+  }
+  addWindowBreakRule(matches, "3d-break", ALERT_RULE_3D_ENABLED, ALERT_RULE_3D_DELTA_MIN, currentSpotSell, day3Window);
+  addWindowBreakRule(matches, "7d-break", ALERT_RULE_7D_ENABLED, ALERT_RULE_7D_DELTA_MIN, currentSpotSell, day7Window);
+  addWindowBreakRule(matches, "30d-break", ALERT_RULE_30D_ENABLED, ALERT_RULE_30D_DELTA_MIN, currentSpotSell, day30Window);
+
+  if (ALERT_RULE_FIXED_BAND_ENABLED && ALERT_RULE_FIXED_LOWER_LIMIT !== null && ALERT_RULE_FIXED_UPPER_LIMIT !== null) {
+    if (currentSpotSell < ALERT_RULE_FIXED_LOWER_LIMIT) {
+      matches.push({
+        ruleId: "fixed-band-lower",
+        threshold: ALERT_RULE_FIXED_LOWER_LIMIT,
+        diff: ALERT_RULE_FIXED_LOWER_LIMIT - currentSpotSell,
+        reason: `spotSell(${formatTo3(currentSpotSell)}) < lower(${formatTo3(ALERT_RULE_FIXED_LOWER_LIMIT)})`,
+      });
+    } else if (currentSpotSell > ALERT_RULE_FIXED_UPPER_LIMIT) {
+      matches.push({
+        ruleId: "fixed-band-upper",
+        threshold: ALERT_RULE_FIXED_UPPER_LIMIT,
+        diff: currentSpotSell - ALERT_RULE_FIXED_UPPER_LIMIT,
+        reason: `spotSell(${formatTo3(currentSpotSell)}) > upper(${formatTo3(ALERT_RULE_FIXED_UPPER_LIMIT)})`,
+      });
+    }
+  }
+
+  const legacyDiff = Math.abs(currentSpotSell - openSpotSell);
+  if (legacyDiff > ALERT_THRESHOLD) {
+    matches.push({
+      ruleId: "legacy-open-threshold",
+      threshold: ALERT_THRESHOLD,
+      diff: legacyDiff,
+      reason: `abs(spotSell-openSpotSell) > ALERT_THRESHOLD`,
+    });
+  }
+
+  return matches;
 }
 
 export function shouldEnqueueByCooldown(db: Database.Database, currencyName: string, nowMs: number): boolean {

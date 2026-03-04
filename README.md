@@ -11,6 +11,8 @@ Features:
 - Computes difference vs the day's opening price
 - Sends email alert (with cooldown) when threshold is exceeded
 - Uses DB-backed notification queue (emails are sent by consuming notification rows)
+- Supports rule-based alerts: today / 3d / 7d / 30d window breakout + fixed upper/lower band
+- Exposes read-only `GET /api/quotes` for paginated historical data queries
 
 ## Install
 
@@ -27,6 +29,21 @@ cp .env.example .env
 ```
 
 Edit currencies / SMTP / threshold etc.
+
+Rule-based alert options:
+
+- `ALERT_RULE_TODAY_ENABLED`, `ALERT_RULE_TODAY_DELTA_MIN`
+- `ALERT_RULE_TODAY_MIN_SAMPLES` (default `10`; Today rule starts when same-day historical samples are `> ALERT_RULE_TODAY_MIN_SAMPLES`)
+- `ALERT_RULE_3D_ENABLED`, `ALERT_RULE_3D_DELTA_MIN`
+- `ALERT_RULE_7D_ENABLED`, `ALERT_RULE_7D_DELTA_MIN`
+- `ALERT_RULE_30D_ENABLED`, `ALERT_RULE_30D_DELTA_MIN`
+- `ALERT_RULE_FIXED_BAND_ENABLED`, `ALERT_RULE_FIXED_LOWER_LIMIT`, `ALERT_RULE_FIXED_UPPER_LIMIT`
+
+API options:
+
+- `API_ENABLED` (default `true`)
+- `API_HOST` (default `0.0.0.0`)
+- `API_PORT` (default `8787`)
 
 Network resilience options:
 
@@ -92,6 +109,39 @@ Development CLI (ts-node):
 
 ```bash
 npm run service:dev -- status
+```
+
+## Quotes Query API
+
+Endpoint:
+
+- `GET /api/quotes`
+
+Query params:
+
+- `page` (default `1`, min `1`)
+- `pageSize` (default `20`, range `1~200`)
+- `currencyName` (exact match)
+- `startDate`, `endDate` (format `YYYY-MM-DD`)
+- `startTime`, `endTime` (format `HH:mm` or `HH:mm:ss`)
+
+Examples:
+
+```bash
+curl "http://127.0.0.1:8787/api/quotes?page=1&pageSize=20&currencyName=英镑"
+curl "http://127.0.0.1:8787/api/quotes?startDate=2026-03-01&endDate=2026-03-04"
+curl "http://127.0.0.1:8787/api/quotes?startTime=09:00:00&endTime=12:00:00"
+```
+
+Response shape:
+
+```json
+{
+  "page": 1,
+  "pageSize": 20,
+  "total": 123,
+  "items": []
+}
 ```
 
 ## Database

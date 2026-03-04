@@ -1,5 +1,8 @@
 import Database from "better-sqlite3";
 import {
+  API_ENABLED,
+  API_HOST,
+  API_PORT,
   ALERT_CURRENCIES,
   ALERT_THRESHOLD,
   BOC_URL,
@@ -16,6 +19,7 @@ import {
   SQLITE_PATH,
   TIMEZONE,
 } from "./config";
+import { startApiServer } from "./api";
 import { initDb } from "./db";
 import { debugLog } from "./logging";
 import { logEmailConfigWarnings } from "./notifications";
@@ -26,6 +30,7 @@ export function startWatcher(): { stop: () => void } {
   ensureParentDir(SQLITE_PATH);
   const db = new Database(SQLITE_PATH);
   initDb(db);
+  const api = startApiServer(db);
   logEmailConfigWarnings();
 
   debugLog("Watcher config", {
@@ -43,6 +48,9 @@ export function startWatcher(): { stop: () => void } {
     BOC_EXCHANGE_SERVICE_START,
     BOC_EXCHANGE_SERVICE_END,
     MAIL_TO_RECIPIENTS,
+    API_ENABLED,
+    API_HOST,
+    API_PORT,
     DEBUG,
   });
 
@@ -78,6 +86,7 @@ export function startWatcher(): { stop: () => void } {
 
   const stop = () => {
     clearInterval(timer);
+    api.stop();
     db.close();
   };
 

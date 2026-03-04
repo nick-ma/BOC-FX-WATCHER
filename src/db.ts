@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { CURRENCIES } from "./config";
 import { nowInTimezone } from "./time";
+import { QuoteQuery, QuoteRecord, QuoteWindowRow } from "./types";
 
 export const QUOTE_TABLE_NAME = "fx_quotes";
 export const NOTIFICATION_TABLE_NAME = "fx_notifications";
@@ -26,6 +27,8 @@ function createQuoteTable(db: Database.Database): void {
       UNIQUE(currency_name, publish_date, publish_time)
     );
   `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_quotes_currency_date_time ON "${QUOTE_TABLE_NAME}"(currency_name, publish_date, publish_time);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_quotes_currency_spot_sell ON "${QUOTE_TABLE_NAME}"(currency_name, spot_sell);`);
 }
 
 function createNotificationTable(db: Database.Database): void {
@@ -104,4 +107,104 @@ export function initDb(db: Database.Database): void {
   if (tableExists(db, `${QUOTE_TABLE_NAME}_legacy`)) {
     migrateLegacyQuotes(db, `${QUOTE_TABLE_NAME}_legacy`);
   }
+}
+
+export function getQuoteWindowExtrema(
+  db: Database.Database,
+  currencyName: string,
+  fromDateInclusive: string,
+  toDateInclusive: string,
+): QuoteWindowRow {
+  const row = db.prepare(`
+    SELECT
+      MIN(spot_sell) AS min_spot_sell,
+      MAX(spot_sell) AS max_spot_sell
+    FROM "${QUOTE_TABLE_NAME}"
+    WHERE currency_name=?
+      AND publish_date>=?
+      AND publish_date<=?
+      AND spot_sell IS NOT NULL
+  `).get(currencyName, fromDateInclusive, toDateInclusive) as QuoteWindowRow | undefined;
+
+  return row || { min_spot_sell: null, max_spot_sell: null };
+}
+
+export function getTodayHistoricalExtrema(
+  db: Database.Database,
+  currencyName: string,
+  publishDate: string,
+  beforePublishTime: string,
+): QuoteWindowRow {
+  const row = db.prepare(`
+    SELECT
+      COUNT(1) AS sample_count,
+      MIN(spot_sell) AS min_spot_sell,
+      MAX(spot_sell) AS max_spot_sell
+    FROM "${QUOTE_TABLE_NAME}"
+    WHERE currency_name=?
+      AND publish_date=?
+      AND publish_time<?
+      AND spot_sell IS NOT NULL
+  `).get(currencyName, publishDate, beforePublishTime) as QuoteWindowRow | undefined;
+
+  return row || { sample_count: 0, min_spot_sell: null, max_spot_sell: null };
+}
+
+export function queryQuotes(db: Database.Database, query: QuoteQuery): { total: number; items: QuoteRecord[] } {
+  const whereParts: string[] = [];
+  const whereParams: Array<string | number> = [];
+
+  if (query.currencyName) {
+    whereParts.push("currency_name = ?");
+    whereParams.push(query.currencyName);
+  }
+
+  if (query.startDate) {
+    whereParts.push("publish_date >= ?");
+    whereParams.push(query.startDate);
+  }
+
+  if (query.endDate) {
+    whereParts.push("publish_date <= ?");
+    whereParams.push(query.endDate);
+  }
+
+  if (query.startTime) {
+    whereParts.push("publish_time >= ?");
+    whereParams.push(query.startTime);
+  }
+
+  if (query.endTime) {
+    whereParts.push("publish_time <= ?");
+    whereParams.push(query.endTime);
+  }
+
+  const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
+  const totalRow = db.prepare(`SELECT COUNT(1) AS total FROM "${QUOTE_TABLE_NAME}" ${whereSql}`).get(...whereParams) as
+    | { total: number }
+    | undefined;
+
+  const offset = (query.page - 1) * query.pageSize;
+  const items = db.prepare(`
+    SELECT
+      id,
+      currency_name,
+      spot_buy,
+      cash_buy,
+      spot_sell,
+      cash_sell,
+      boc_conversion_price,
+      publish_date,
+      publish_time,
+      fetched_at
+    FROM "${QUOTE_TABLE_NAME}"
+    ${whereSql}
+    ORDER BY publish_date DESC, publish_time DESC, id DESC
+    LIMIT ? OFFSET ?
+  `).all(...whereParams, query.pageSize, offset) as QuoteRecord[];
+
+  return {
+    total: totalRow?.total || 0,
+    items,
+  };
 }
