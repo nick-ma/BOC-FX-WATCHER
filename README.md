@@ -118,6 +118,8 @@ Notification queue table:
 "fx_notifications"
 ```
 
+(`src/db.ts` exports `QUOTE_TABLE_NAME` / `NOTIFICATION_TABLE_NAME` as schema constants.)
+
 Important columns:
 
 - id (INTEGER PRIMARY KEY AUTOINCREMENT)
@@ -144,3 +146,34 @@ You can run this with:
 - any Node.js host
 
 The process is long-running and polls on a fixed interval.
+
+## Code Structure (Modular)
+
+Core runtime is now split by feature responsibility:
+
+- `src/index.ts`: thin entrypoint, exports `startWatcher` / `runForeground`
+- `src/watcher.ts`: service lifecycle (bootstrap DB, timer loop, signal shutdown)
+- `src/poller.ts`: one poll tick orchestration (fetch -> parse -> persist -> alert enqueue -> queue consume)
+
+Domain modules:
+
+- `src/config.ts`: env loading (`dotenv.config()`) and all runtime config constants
+- `src/fetcher.ts`: resilient HTTP fetch + retry + timeout + GBK/UTF-8 decode
+- `src/parser.ts`: extract target currencies from BOC HTML table
+- `src/db.ts`: SQLite schema creation and legacy table migration
+- `src/notifications.ts`: alert payload build, cooldown check, queue sending via SMTP
+
+Shared helpers:
+
+- `src/types.ts`: core TypeScript types
+- `src/utils.ts`: parsing/formatting helpers (rate/date/time/rounding)
+- `src/time.ts`: timezone-aware timestamp formatting
+- `src/logging.ts`: debug logging gate
+- `src/storage.ts`: filesystem helper for DB parent directory
+
+Behavioral invariants kept after refactor:
+
+- Same DB table names and quote UPSERT key
+- Same alert dedupe + cooldown semantics
+- Same pending notification retry/backoff behavior
+- Notification queue is still processed in poll `finally` block

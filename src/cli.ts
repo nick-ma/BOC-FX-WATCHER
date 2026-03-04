@@ -6,6 +6,7 @@ import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import Database from "better-sqlite3";
+import { NOTIFICATION_TABLE_NAME } from "./db";
 import { runForeground } from "./index";
 
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -13,7 +14,7 @@ const RUNTIME_DIR = path.join(ROOT_DIR, ".runtime");
 const PID_FILE = path.join(RUNTIME_DIR, "watcher.pid");
 const LOG_FILE = path.join(RUNTIME_DIR, "watcher.log");
 const SQLITE_PATH = process.env.SQLITE_PATH || "./data/quotes.sqlite";
-const NOTIFICATION_TABLE = "fx_notifications";
+const NOTIFICATION_TABLE = NOTIFICATION_TABLE_NAME;
 
 type NotificationSummaryRow = {
   status: string;
